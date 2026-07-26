@@ -45,7 +45,12 @@ logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("Loading root agent (financial_coordinator)...")
-    runner = InMemoryRunner(agent=root_agent)
+    try:
+        runner = InMemoryRunner(agent=root_agent)
+    except Exception:
+        # Without a runner every request would fail; fail startup loudly instead.
+        logger.exception("Failed to initialize the root agent runner")
+        raise
     app.state.runner = runner
     logger.info("Root agent API ready (app_name=%s).", runner.app_name)
     yield
@@ -60,6 +65,8 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+app.state.runner = None
 
 app.add_middleware(
     CORSMiddleware,
@@ -109,6 +116,10 @@ async def _get_or_create_session(runner: InMemoryRunner, user_id: str, session_i
     )
 
 
+class AgentTurnError(RuntimeError):
+    """Raised when the agent reports an error event during a turn."""
+
+
 async def _run_turn(runner: InMemoryRunner, user_id: str, session_id: str, text: str) -> str:
     content = UserContent(parts=[Part(text=text)])
     reply = ""
@@ -117,6 +128,12 @@ async def _run_turn(runner: InMemoryRunner, user_id: str, session_id: str, text:
         session_id=session_id,
         new_message=content,
     ):
+        if event.error_code or event.error_message:
+            # ADK surfaces model/tool failures as error events; without this they
+            # would be dropped and the turn would look like an empty reply.
+            raise AgentTurnError(
+                f"{event.error_code or 'agent_error'}: {event.error_message or 'unknown error'}"
+            )
         if event.content and event.content.parts:
             part0 = event.content.parts[0]
             if getattr(part0, "text", None):
@@ -126,23 +143,44 @@ async def _run_turn(runner: InMemoryRunner, user_id: str, session_id: str, text:
 
 @app.post("/api/v1/chat", response_model=ChatResponse)
 async def chat(body: ChatRequest) -> ChatResponse:
-    runner: InMemoryRunner = app.state.runner
+    runner: InMemoryRunner | None = app.state.runner
+    if runner is None:
+        logger.error("Chat requested before the agent runner was initialized")
+        raise HTTPException(
+            status_code=503, detail="Agent runner is not initialized; check startup logs."
+        )
+
     try:
         session = await _get_or_create_session(runner, body.user_id, body.session_id)
+    except (ValueError, KeyError) as e:
+        logger.warning("Rejected session request: %s", e)
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:
         logger.exception("Session error")
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        raise HTTPException(status_code=500, detail=f"Session error: {e}") from e
 
     try:
         reply = await _run_turn(
             runner, session.user_id, session.id, body.message.strip()
         )
+    except AgentTurnError as e:
+        logger.error("Agent reported an error event: %s", e)
+        raise HTTPException(status_code=502, detail=str(e)) from e
     except Exception as e:
         logger.exception("Agent run failed")
         raise HTTPException(status_code=500, detail=str(e)) from e
 
     if not reply:
-        reply = "(No text response; check logs and agent configuration.)"
+        # Do not disguise an empty turn as a normal reply.
+        logger.warning(
+            "Agent produced no text for session %s (user %s)", session.id, session.user_id
+        )
+        return ChatResponse(
+            reply="(No text response; check logs and agent configuration.)",
+            status="empty_response",
+            user_id=session.user_id,
+            session_id=session.id,
+        )
 
     return ChatResponse(
         reply=reply,

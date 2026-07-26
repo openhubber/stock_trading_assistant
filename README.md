@@ -142,7 +142,15 @@ Run services in this order:
 
 5. **Run the financial advisor** (`adk run` / `adk web`) with the same env.
 
-If the REST API is down, MCP tools return an error dict.
+**Error semantics**
+
+- REST: failures return an HTTP error (`404` when there is no market data or no compliance
+  index, `502` when forecasting/retrieval itself failed) with body
+  `{"detail": {"error": ..., "error_type": ...}}` instead of a `200` carrying an `error` field.
+- MCP: tools return an error dict (`error`, `error_type`) so the model can react, and every
+  failure is logged server-side. If the REST API is down, `error_type` is `api_unreachable`.
+- Forecast models are written to (and read from) `stock_trading_assistant/tools/forecast/models`,
+  independent of the current working directory.
 
 ## Finance compliance (policy RAG, final step)
 
@@ -185,6 +193,8 @@ python -m stock_trading_assistant.root_api.app
 - Default: `ROOT_AGENT_API_HOST=0.0.0.0`, `ROOT_AGENT_API_PORT=8100`
 - `GET /health` — liveness
 - `POST /api/v1/chat` — JSON body `{ "message", "user_id"?, "session_id"? }` → `{ "reply", "status", "user_id", "session_id" }`
+  - `400` invalid session request, `502` the agent reported an error event, `503` the runner failed to start, `500` unexpected failure
+  - `status` is `empty_response` when the agent produced no text, so an empty turn is not reported as `ok`
 
 Requires the same Google Cloud / model configuration as the CLI. Start the **unified tools REST API** and **MCP server** first if you use forecast and compliance subagents.
 

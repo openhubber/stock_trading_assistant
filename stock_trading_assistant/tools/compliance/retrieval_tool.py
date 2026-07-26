@@ -18,10 +18,23 @@ from __future__ import annotations
 
 import logging
 
-from .paths import VECTOR_INDEX_PATH
-from .store import search_policy_chunks
+from .store import EmbeddingError, PolicyIndexError, search_policy_chunks
 
 logger = logging.getLogger(__name__)
+
+# Error kinds returned alongside ``error`` so HTTP callers can map failures.
+ERROR_INDEX_UNAVAILABLE = "index_unavailable"
+ERROR_EMBEDDING_FAILED = "embedding_failed"
+ERROR_RETRIEVAL_FAILED = "retrieval_failed"
+
+
+def _error(message: str, error_type: str) -> dict:
+    return {
+        "error": message,
+        "error_type": error_type,
+        "chunks": [],
+        "formatted_context": "",
+    }
 
 
 def retrieve_compliance_policy_context(
@@ -39,27 +52,30 @@ def retrieve_compliance_policy_context(
 
     Returns:
         Dict with ``chunks`` (list of dicts) and ``formatted_context`` (single string
-        for prompts). If the vector index is missing, returns an error message.
+        for prompts). On failure, ``error`` and ``error_type`` (one of
+        ``index_unavailable``, ``embedding_failed``, ``retrieval_failed``) are set.
     """
+    if not search_query.strip():
+        return _error("search_query must not be empty.", ERROR_RETRIEVAL_FAILED)
+
     try:
         matches = search_policy_chunks(search_query, top_k=top_k)
+    except PolicyIndexError as e:
+        logger.error("Compliance index unavailable: %s", e)
+        return _error(str(e), ERROR_INDEX_UNAVAILABLE)
+    except EmbeddingError as e:
+        logger.exception("Compliance query embedding failed")
+        return _error(str(e), ERROR_EMBEDDING_FAILED)
     except Exception as e:
         logger.exception("Compliance retrieval failed")
-        return {
-            "error": str(e),
-            "chunks": [],
-            "formatted_context": "",
-        }
+        return _error(f"Compliance retrieval failed: {e}", ERROR_RETRIEVAL_FAILED)
 
     if not matches:
+        logger.warning("Compliance search returned no matches for %r", search_query)
         return {
-            "error": (
-                f"No policy index found or index is empty. Build it with: "
-                f"python -m stock_trading_assistant.tools.compliance.ingest "
-                f"(expects policies under data/policies and writes {VECTOR_INDEX_PATH})."
-            ),
             "chunks": [],
             "formatted_context": "",
+            "warning": f"No policy chunks matched the query {search_query!r}.",
         }
 
     lines: list[str] = []
