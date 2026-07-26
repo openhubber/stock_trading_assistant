@@ -30,13 +30,13 @@ if not __package__:
         sys.path.insert(0, str(_root))
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import Depends, FastAPI, HTTPException
 from google.adk.runners import InMemoryRunner
 from google.genai.types import Part, UserContent
 from pydantic import BaseModel, Field
 
 from stock_trading_assistant.agent import root_agent
+from stock_trading_assistant.security import configure_cors, require_api_key
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
@@ -61,13 +61,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=os.getenv("ROOT_AGENT_CORS_ORIGINS", "*").split(","),
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+configure_cors(app, "ROOT_AGENT_CORS_ORIGINS")
+
+_api_key_auth = require_api_key("ROOT_AGENT_API_KEY")
 
 
 class ChatRequest(BaseModel):
@@ -124,7 +120,11 @@ async def _run_turn(runner: InMemoryRunner, user_id: str, session_id: str, text:
     return reply
 
 
-@app.post("/api/v1/chat", response_model=ChatResponse)
+@app.post(
+    "/api/v1/chat",
+    response_model=ChatResponse,
+    dependencies=[Depends(_api_key_auth)],
+)
 async def chat(body: ChatRequest) -> ChatResponse:
     runner: InMemoryRunner = app.state.runner
     try:
