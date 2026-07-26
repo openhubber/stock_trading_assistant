@@ -28,13 +28,14 @@ import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
+from stock_trading_assistant.common import configure_logging, first_env
 from stock_trading_assistant.tools.compliance.retrieval_tool import (
     retrieve_compliance_policy_context,
 )
 from stock_trading_assistant.tools.forecast.predict import predict_stock_price
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
+configure_logging()
 
 app = FastAPI(
     title="Financial advisor tools API",
@@ -84,9 +85,10 @@ def compliance_search_post(body: ComplianceSearchRequest) -> dict:
 def main() -> None:
     host = os.getenv("STOCK_TRADING_ASSISTANT_API_HOST", "0.0.0.0")
     port = int(
-        os.getenv(
+        first_env(
             "STOCK_TRADING_ASSISTANT_API_PORT",
-            os.getenv("FINANCIAL_ADVISOR_API_PORT", "8090"),  # fallback for backward compatibility
+            "FINANCIAL_ADVISOR_API_PORT",  # fallback for backward compatibility
+            default="8090",
         )
     )
     logger.info("Financial advisor tools REST API: http://%s:%s", host, port)

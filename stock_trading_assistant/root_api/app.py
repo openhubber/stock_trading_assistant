@@ -37,9 +37,10 @@ from google.genai.types import Part, UserContent
 from pydantic import BaseModel, Field
 
 from stock_trading_assistant.agent import root_agent
+from stock_trading_assistant.common import configure_logging
 
 logger = logging.getLogger(__name__)
-logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
+configure_logging()
 
 
 @asynccontextmanager

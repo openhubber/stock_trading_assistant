@@ -14,15 +14,13 @@
 
 """Deployment script for Financial Advisor"""
 
-import os
-
-import vertexai
 from absl import app, flags
 from dotenv import load_dotenv
 from vertexai import agent_engines
 from vertexai.preview.reasoning_engines import AdkApp
 
 from stock_trading_assistant.agent import root_agent
+from stock_trading_assistant.common.gcp import init_vertexai, resolve_gcp_settings
 
 FLAGS = flags.FLAGS
 flags.DEFINE_string("project_id", None, "GCP project ID.")
@@ -78,41 +76,16 @@ def main(argv: list[str]) -> None:
     del argv  # unused
     load_dotenv()
 
-    project_id = (
-        FLAGS.project_id
-        if FLAGS.project_id
-        else os.getenv("GOOGLE_CLOUD_PROJECT")
-    )
-    location = (
-        FLAGS.location if FLAGS.location else os.getenv("GOOGLE_CLOUD_LOCATION")
-    )
-    bucket = (
-        FLAGS.bucket
-        if FLAGS.bucket
-        else os.getenv("GOOGLE_CLOUD_STORAGE_BUCKET")
+    settings = resolve_gcp_settings(
+        FLAGS.project_id, FLAGS.location, FLAGS.bucket
     )
 
-    print(f"PROJECT: {project_id}")
-    print(f"LOCATION: {location}")
-    print(f"BUCKET: {bucket}")
+    print(f"PROJECT: {settings.project_id}")
+    print(f"LOCATION: {settings.location}")
+    print(f"BUCKET: {settings.bucket}")
 
-    if not project_id:
-        print("Missing required environment variable: GOOGLE_CLOUD_PROJECT")
+    if not init_vertexai(settings):
         return
-    elif not location:
-        print("Missing required environment variable: GOOGLE_CLOUD_LOCATION")
-        return
-    elif not bucket:
-        print(
-            "Missing required environment variable: GOOGLE_CLOUD_STORAGE_BUCKET"
-        )
-        return
-
-    vertexai.init(
-        project=project_id,
-        location=location,
-        staging_bucket=f"gs://{bucket}",
-    )
 
     if FLAGS.list:
         list_agents()

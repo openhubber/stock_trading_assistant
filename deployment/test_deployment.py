@@ -14,12 +14,11 @@
 
 """Test deployment of Academic Research Agent to Agent Engine."""
 
-import os
-
-import vertexai
 from absl import app, flags
 from dotenv import load_dotenv
 from vertexai import agent_engines
+
+from stock_trading_assistant.common.gcp import init_vertexai, resolve_gcp_settings
 
 FLAGS = flags.FLAGS
 
@@ -39,41 +38,12 @@ flags.mark_flag_as_required("user_id")
 def main(argv: list[str]) -> None:  # pylint: disable=unused-argument
     load_dotenv()
 
-    project_id = (
-        FLAGS.project_id
-        if FLAGS.project_id
-        else os.getenv("GOOGLE_CLOUD_PROJECT")
-    )
-    location = (
-        FLAGS.location if FLAGS.location else os.getenv("GOOGLE_CLOUD_LOCATION")
-    )
-    bucket = (
-        FLAGS.bucket
-        if FLAGS.bucket
-        else os.getenv("GOOGLE_CLOUD_STORAGE_BUCKET")
+    settings = resolve_gcp_settings(
+        FLAGS.project_id, FLAGS.location, FLAGS.bucket
     )
 
-    project_id = os.getenv("GOOGLE_CLOUD_PROJECT")
-    location = os.getenv("GOOGLE_CLOUD_LOCATION")
-    bucket = os.getenv("GOOGLE_CLOUD_STORAGE_BUCKET")
-
-    if not project_id:
-        print("Missing required environment variable: GOOGLE_CLOUD_PROJECT")
+    if not init_vertexai(settings):
         return
-    elif not location:
-        print("Missing required environment variable: GOOGLE_CLOUD_LOCATION")
-        return
-    elif not bucket:
-        print(
-            "Missing required environment variable: GOOGLE_CLOUD_STORAGE_BUCKET"
-        )
-        return
-
-    vertexai.init(
-        project=project_id,
-        location=location,
-        staging_bucket=f"gs://{bucket}",
-    )
 
     agent = agent_engines.get(FLAGS.resource_id)
     print(f"Found agent with resource ID: {FLAGS.resource_id}")

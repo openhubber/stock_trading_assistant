@@ -29,8 +29,10 @@ if not __package__:
 import httpx
 from fastmcp import FastMCP
 
+from stock_trading_assistant.common import configure_logging, first_env
+
 logger = logging.getLogger(__name__)
-logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
+configure_logging()
 
 mcp = FastMCP("Stock trading assistant tools")
 
@@ -38,12 +40,44 @@ _DEFAULT_API_BASE = "http://127.0.0.1:8090"
 
 
 def _api_base_url() -> str:
-    return (
-        os.getenv("STOCK_TRADING_ASSISTANT_API_BASE_URL", "").strip()
-        or os.getenv("FINANCIAL_ADVISOR_API_BASE_URL", "").strip()  # fallback for backward compatibility
-        or os.getenv("STOCK_FORECAST_API_BASE_URL", "").strip()
-        or _DEFAULT_API_BASE
+    return first_env(
+        "STOCK_TRADING_ASSISTANT_API_BASE_URL",
+        "FINANCIAL_ADVISOR_API_BASE_URL",  # fallback for backward compatibility
+        "STOCK_FORECAST_API_BASE_URL",
+        default=_DEFAULT_API_BASE,
     ).rstrip("/")
+
+
+def _call_tools_api(
+    method: str,
+    path: str,
+    *,
+    timeout: float,
+    label: str,
+    json: dict | None = None,
+) -> dict:
+    """Call the unified tools REST API, normalizing responses and errors to a dict."""
+    base = _api_base_url()
+    url = f"{base}{path}"
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            response = client.request(method, url, json=json)
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, dict):
+                return data
+            return {"error": f"Unexpected API response: {type(data).__name__}"}
+    except httpx.HTTPStatusError as e:
+        return {
+            "error": f"{label} API HTTP {e.response.status_code}: {e.response.text[:500]}"
+        }
+    except httpx.RequestError as e:
+        return {
+            "error": (
+                f"Tools API unreachable at {base!r}: {e}. "
+                "Start: python -m stock_trading_assistant.tools.app"
+            )
+        }
 
 
 @mcp.tool()
@@ -55,27 +89,12 @@ def predict_stock_price(ticker: str = "AAPL") -> dict:
     Args:
         ticker: Stock symbol (e.g. AAPL). Defaults to AAPL.
     """
-    base = _api_base_url()
-    url = f"{base}/api/v1/predict/next-day/{quote(ticker, safe='')}"
-    try:
-        with httpx.Client(timeout=60.0) as client:
-            response = client.get(url)
-            response.raise_for_status()
-            data = response.json()
-            if isinstance(data, dict):
-                return data
-            return {"error": f"Unexpected API response type: {type(data).__name__}"}
-    except httpx.HTTPStatusError as e:
-        return {
-            "error": f"Forecast API HTTP {e.response.status_code}: {e.response.text[:500]}"
-        }
-    except httpx.RequestError as e:
-        return {
-            "error": (
-                f"Tools API unreachable at {base!r}: {e}. "
-                "Start: python -m stock_trading_assistant.tools.app"
-            )
-        }
+    return _call_tools_api(
+        "GET",
+        f"/api/v1/predict/next-day/{quote(ticker, safe='')}",
+        timeout=60.0,
+        label="Forecast",
+    )
 
 
 @mcp.tool()
@@ -91,30 +110,13 @@ def retrieve_compliance_policy_context(
         search_query: Focused query (e.g. risk disclosure, marketing claims).
         top_k: Number of chunks to return (default 6).
     """
-    base = _api_base_url()
-    url = f"{base}/api/v1/compliance/search"
-    try:
-        with httpx.Client(timeout=120.0) as client:
-            response = client.post(
-                url,
-                json={"search_query": search_query, "top_k": top_k},
-            )
-            response.raise_for_status()
-            data = response.json()
-            if isinstance(data, dict):
-                return data
-            return {"error": f"Unexpected API response: {type(data).__name__}"}
-    except httpx.HTTPStatusError as e:
-        return {
-            "error": f"Compliance API HTTP {e.response.status_code}: {e.response.text[:500]}"
-        }
-    except httpx.RequestError as e:
-        return {
-            "error": (
-                f"Tools API unreachable at {base!r}: {e}. "
-                "Start: python -m stock_trading_assistant.tools.app"
-            )
-        }
+    return _call_tools_api(
+        "POST",
+        "/api/v1/compliance/search",
+        timeout=120.0,
+        label="Compliance",
+        json={"search_query": search_query, "top_k": top_k},
+    )
 
 
 def main() -> None:
