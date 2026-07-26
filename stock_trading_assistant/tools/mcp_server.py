@@ -46,6 +46,12 @@ def _api_base_url() -> str:
     ).rstrip("/")
 
 
+def _api_headers() -> dict[str, str]:
+    """Forward the tools-API key when configured so MCP calls pass authentication."""
+    key = os.getenv("STOCK_TRADING_ASSISTANT_API_KEY", "").strip()
+    return {"X-API-Key": key} if key else {}
+
+
 @mcp.tool()
 def predict_stock_price(ticker: str = "AAPL") -> dict:
     """Predict the future closing price for a stock ticker.
@@ -59,7 +65,7 @@ def predict_stock_price(ticker: str = "AAPL") -> dict:
     url = f"{base}/api/v1/predict/next-day/{quote(ticker, safe='')}"
     try:
         with httpx.Client(timeout=60.0) as client:
-            response = client.get(url)
+            response = client.get(url, headers=_api_headers())
             response.raise_for_status()
             data = response.json()
             if isinstance(data, dict):
@@ -98,6 +104,7 @@ def retrieve_compliance_policy_context(
             response = client.post(
                 url,
                 json={"search_query": search_query, "top_k": top_k},
+                headers=_api_headers(),
             )
             response.raise_for_status()
             data = response.json()

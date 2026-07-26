@@ -25,9 +25,10 @@ if not __package__:
         sys.path.insert(0, str(_project_root))
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
 
+from stock_trading_assistant.security import require_api_key
 from stock_trading_assistant.tools.compliance.retrieval_tool import (
     retrieve_compliance_policy_context,
 )
@@ -45,6 +46,8 @@ app = FastAPI(
     ),
 )
 
+_api_key_auth = require_api_key("STOCK_TRADING_ASSISTANT_API_KEY")
+
 
 class PredictNextDayRequest(BaseModel):
     ticker: str = Field(default="AAPL", description="Stock symbol, e.g. AAPL")
@@ -60,19 +63,19 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "stock_trading_assistant_tools"}
 
 
-@app.get("/api/v1/predict/next-day/{ticker}")
+@app.get("/api/v1/predict/next-day/{ticker}", dependencies=[Depends(_api_key_auth)])
 def predict_next_day_get(ticker: str) -> dict:
     """Return prediction JSON; may include ``error`` if models or data are missing."""
     return predict_stock_price(ticker=ticker)
 
 
-@app.post("/api/v1/predict/next-day")
+@app.post("/api/v1/predict/next-day", dependencies=[Depends(_api_key_auth)])
 def predict_next_day_post(body: PredictNextDayRequest) -> dict:
     """Same as GET with ticker in JSON body."""
     return predict_stock_price(ticker=body.ticker)
 
 
-@app.post("/api/v1/compliance/search")
+@app.post("/api/v1/compliance/search", dependencies=[Depends(_api_key_auth)])
 def compliance_search_post(body: ComplianceSearchRequest) -> dict:
     """Semantic search over ingested policy chunks (same payload as MCP tool)."""
     return retrieve_compliance_policy_context(

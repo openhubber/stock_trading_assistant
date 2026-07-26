@@ -121,6 +121,7 @@ Run services in this order:
 
    - Docs: `http://127.0.0.1:8090/docs`  
    - Bind: `STOCK_TRADING_ASSISTANT_API_HOST` / `STOCK_TRADING_ASSISTANT_API_PORT` (legacy: `FINANCIAL_ADVISOR_API_*`).
+   - **Auth (recommended for non-local deployments):** set `STOCK_TRADING_ASSISTANT_API_KEY` to require an API key on the `predict` / `compliance` endpoints (sent as `X-API-Key` or `Authorization: Bearer <key>`; `/health` stays open). When set, the MCP server automatically forwards the same key. If unset, endpoints are unauthenticated (a warning is logged). The default host `0.0.0.0` binds all interfaces — set an API key or bind to `127.0.0.1` when exposed.
 
 3. **Point MCP at the API** (defaults match):
 
@@ -185,6 +186,11 @@ python -m stock_trading_assistant.root_api.app
 - Default: `ROOT_AGENT_API_HOST=0.0.0.0`, `ROOT_AGENT_API_PORT=8100`
 - `GET /health` — liveness
 - `POST /api/v1/chat` — JSON body `{ "message", "user_id"?, "session_id"? }` → `{ "reply", "status", "user_id", "session_id" }`
+
+**Security:**
+
+- **Auth:** set `ROOT_AGENT_API_KEY` to require an API key on `POST /api/v1/chat` (sent as `X-API-Key` or `Authorization: Bearer <key>`). `/chat` drives the LLM (cost + Google Cloud access), so protect it before exposing the API. If unset, the endpoint is unauthenticated (a warning is logged).
+- **CORS:** cross-origin access is disabled by default. Set `ROOT_AGENT_CORS_ORIGINS` to a comma-separated allowlist of origins to enable it. A wildcard `*` disables credentialed requests for safety.
 
 Requires the same Google Cloud / model configuration as the CLI. Start the **unified tools REST API** and **MCP server** first if you use forecast and compliance subagents.
 
