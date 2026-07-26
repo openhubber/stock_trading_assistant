@@ -37,6 +37,39 @@ mcp = FastMCP("Stock trading assistant tools")
 _DEFAULT_API_BASE = "http://127.0.0.1:8090"
 
 
+def _error_from_http_status(e: httpx.HTTPStatusError, service: str) -> dict:
+    """Preserve the upstream error message and kind instead of a bare status code."""
+    detail: object = e.response.text[:500]
+    error_type = f"http_{e.response.status_code}"
+    try:
+        payload = e.response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        inner = payload.get("detail", payload)
+        if isinstance(inner, dict):
+            detail = inner.get("error", inner)
+            error_type = str(inner.get("error_type", error_type))
+        else:
+            detail = inner
+    logger.error("%s API HTTP %s: %s", service, e.response.status_code, detail)
+    return {
+        "error": f"{service} API HTTP {e.response.status_code}: {detail}",
+        "error_type": error_type,
+    }
+
+
+def _error_unreachable(e: httpx.RequestError, base: str) -> dict:
+    logger.error("Tools API unreachable at %s: %s", base, e)
+    return {
+        "error": (
+            f"Tools API unreachable at {base!r}: {e}. "
+            "Start: python -m stock_trading_assistant.tools.app"
+        ),
+        "error_type": "api_unreachable",
+    }
+
+
 def _api_base_url() -> str:
     return (
         os.getenv("STOCK_TRADING_ASSISTANT_API_BASE_URL", "").strip()
@@ -62,20 +95,24 @@ def predict_stock_price(ticker: str = "AAPL") -> dict:
             response = client.get(url)
             response.raise_for_status()
             data = response.json()
-            if isinstance(data, dict):
-                return data
-            return {"error": f"Unexpected API response type: {type(data).__name__}"}
     except httpx.HTTPStatusError as e:
-        return {
-            "error": f"Forecast API HTTP {e.response.status_code}: {e.response.text[:500]}"
-        }
+        return _error_from_http_status(e, "Forecast")
     except httpx.RequestError as e:
+        return _error_unreachable(e, base)
+    except ValueError as e:
+        logger.exception("Forecast API returned invalid JSON")
         return {
-            "error": (
-                f"Tools API unreachable at {base!r}: {e}. "
-                "Start: python -m stock_trading_assistant.tools.app"
-            )
+            "error": f"Forecast API returned invalid JSON: {e}",
+            "error_type": "invalid_response",
         }
+
+    if isinstance(data, dict):
+        return data
+    logger.error("Unexpected forecast API response type: %s", type(data).__name__)
+    return {
+        "error": f"Unexpected API response type: {type(data).__name__}",
+        "error_type": "invalid_response",
+    }
 
 
 @mcp.tool()
@@ -101,20 +138,24 @@ def retrieve_compliance_policy_context(
             )
             response.raise_for_status()
             data = response.json()
-            if isinstance(data, dict):
-                return data
-            return {"error": f"Unexpected API response: {type(data).__name__}"}
     except httpx.HTTPStatusError as e:
-        return {
-            "error": f"Compliance API HTTP {e.response.status_code}: {e.response.text[:500]}"
-        }
+        return _error_from_http_status(e, "Compliance")
     except httpx.RequestError as e:
+        return _error_unreachable(e, base)
+    except ValueError as e:
+        logger.exception("Compliance API returned invalid JSON")
         return {
-            "error": (
-                f"Tools API unreachable at {base!r}: {e}. "
-                "Start: python -m stock_trading_assistant.tools.app"
-            )
+            "error": f"Compliance API returned invalid JSON: {e}",
+            "error_type": "invalid_response",
         }
+
+    if isinstance(data, dict):
+        return data
+    logger.error("Unexpected compliance API response type: %s", type(data).__name__)
+    return {
+        "error": f"Unexpected API response: {type(data).__name__}",
+        "error_type": "invalid_response",
+    }
 
 
 def main() -> None:

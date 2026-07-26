@@ -15,6 +15,7 @@
 """Test deployment of Academic Research Agent to Agent Engine."""
 
 import os
+import sys
 
 import vertexai
 from absl import app, flags
@@ -53,21 +54,19 @@ def main(argv: list[str]) -> None:  # pylint: disable=unused-argument
         else os.getenv("GOOGLE_CLOUD_STORAGE_BUCKET")
     )
 
-    project_id = os.getenv("GOOGLE_CLOUD_PROJECT")
-    location = os.getenv("GOOGLE_CLOUD_LOCATION")
-    bucket = os.getenv("GOOGLE_CLOUD_STORAGE_BUCKET")
-
-    if not project_id:
-        print("Missing required environment variable: GOOGLE_CLOUD_PROJECT")
-        return
-    elif not location:
-        print("Missing required environment variable: GOOGLE_CLOUD_LOCATION")
-        return
-    elif not bucket:
-        print(
-            "Missing required environment variable: GOOGLE_CLOUD_STORAGE_BUCKET"
+    missing = [
+        name
+        for name, value in (
+            ("GOOGLE_CLOUD_PROJECT", project_id),
+            ("GOOGLE_CLOUD_LOCATION", location),
+            ("GOOGLE_CLOUD_STORAGE_BUCKET", bucket),
         )
-        return
+        if not value
+    ]
+    if missing:
+        raise SystemExit(
+            f"Missing required environment variable(s): {', '.join(missing)}"
+        )
 
     vertexai.init(
         project=project_id,
@@ -80,24 +79,33 @@ def main(argv: list[str]) -> None:  # pylint: disable=unused-argument
     session = agent.create_session(user_id=FLAGS.user_id)
     print(f"Created session for user ID: {FLAGS.user_id}")
     print("Type 'quit' to exit.")
-    while True:
-        user_input = input("Input: ")
-        if user_input == "quit":
-            break
+    try:
+        while True:
+            user_input = input("Input: ")
+            if user_input == "quit":
+                break
 
-        for event in agent.stream_query(
-            user_id=FLAGS.user_id, session_id=session["id"], message=user_input
-        ):
-            if "content" in event:
-                if "parts" in event["content"]:
-                    parts = event["content"]["parts"]
-                    for part in parts:
-                        if "text" in part:
-                            text_part = part["text"]
-                            print(f"Response: {text_part}")
-
-    agent.delete_session(user_id=FLAGS.user_id, session_id=session["id"])
-    print(f"Deleted session for user ID: {FLAGS.user_id}")
+            for event in agent.stream_query(
+                user_id=FLAGS.user_id, session_id=session["id"], message=user_input
+            ):
+                if event.get("error_code") or event.get("error_message"):
+                    print(
+                        f"Agent error {event.get('error_code', 'unknown')}: "
+                        f"{event.get('error_message', 'no message')}",
+                        file=sys.stderr,
+                    )
+                    continue
+                if "content" in event:
+                    if "parts" in event["content"]:
+                        parts = event["content"]["parts"]
+                        for part in parts:
+                            if "text" in part:
+                                text_part = part["text"]
+                                print(f"Response: {text_part}")
+    finally:
+        # Always clean up the remote session, even if a query raised.
+        agent.delete_session(user_id=FLAGS.user_id, session_id=session["id"])
+        print(f"Deleted session for user ID: {FLAGS.user_id}")
 
 
 if __name__ == "__main__":

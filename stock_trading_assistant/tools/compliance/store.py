@@ -73,6 +73,14 @@ def _chunk_text(text: str, max_chars: int = _DEFAULT_CHUNK, overlap: int = _DEFA
     return chunks
 
 
+class PolicyIndexError(RuntimeError):
+    """Raised when the compliance vector index is missing or unusable."""
+
+
+class EmbeddingError(RuntimeError):
+    """Raised when Vertex AI embedding fails."""
+
+
 def _get_embedding_model():
     import vertexai
     from vertexai.language_models import TextEmbeddingModel
@@ -87,15 +95,32 @@ def _get_embedding_model():
 
 
 def _embed_batch(texts: list[str]) -> list[list[float]]:
-    model = _get_embedding_model()
+    try:
+        model = _get_embedding_model()
+    except Exception as e:
+        raise EmbeddingError(
+            f"Could not initialize Vertex AI embedding model {_EMBED_MODEL!r} "
+            f"in {_embedding_location()!r}: {e}. Check GOOGLE_CLOUD_PROJECT and credentials."
+        ) from e
+
     out: list[list[float]] = []
     batch = 32
     for i in range(0, len(texts), batch):
         part = texts[i : i + batch]
-        embs = model.get_embeddings(part)
-        for e in embs:
-            vals = e.values
+        try:
+            embs = model.get_embeddings(part)
+        except Exception as e:
+            raise EmbeddingError(
+                f"Embedding request failed for chunk {i}-{i + len(part)} "
+                f"with {_EMBED_MODEL!r}: {e}"
+            ) from e
+        for e_ in embs:
+            vals = e_.values
             out.append(list(vals) if not isinstance(vals, list) else vals)
+    if len(out) != len(texts):
+        raise EmbeddingError(
+            f"Embedding model returned {len(out)} vectors for {len(texts)} inputs."
+        )
     return out
 
 
@@ -143,6 +168,12 @@ def build_index_from_policies(
                 )
             )
 
+    if not all_chunks:
+        raise ValueError(
+            f"Policy files under {policies_dir} produced no text chunks "
+            f"({len(files)} file(s) read); refusing to write an empty index."
+        )
+
     texts = [c.text for c in all_chunks]
     logger.info("Embedding %d policy chunks with %s", len(texts), _EMBED_MODEL)
     vectors = _embed_batch(texts)
@@ -169,10 +200,21 @@ def build_index_from_policies(
 
 
 def load_index(index_path: Path | None = None) -> dict[str, Any] | None:
+    """Load the JSON index, or return None when it has not been built yet.
+
+    Raises:
+        PolicyIndexError: The file exists but cannot be parsed.
+    """
     index_path = Path(index_path or VECTOR_INDEX_PATH)
     if not index_path.is_file():
         return None
-    return json.loads(index_path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(index_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as e:
+        raise PolicyIndexError(
+            f"Compliance vector index at {index_path} is unreadable ({e}). "
+            "Rebuild it with: python -m stock_trading_assistant.tools.compliance.ingest"
+        ) from e
 
 
 def search_policy_chunks(
@@ -180,18 +222,51 @@ def search_policy_chunks(
     top_k: int = 6,
     index_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Return top-k chunks with text and metadata for RAG."""
+    """Return top-k chunks with text and metadata for RAG.
+
+    Raises:
+        PolicyIndexError: The index is missing, empty, or inconsistent.
+        EmbeddingError: The query could not be embedded.
+    """
     data = load_index(index_path)
     if not data or not data.get("chunks"):
-        return []
+        raise PolicyIndexError(
+            f"No policy index found or index is empty at "
+            f"{Path(index_path or VECTOR_INDEX_PATH)}. Build it with: "
+            "python -m stock_trading_assistant.tools.compliance.ingest "
+            f"(expects policies under {POLICIES_DIR})."
+        )
 
     chunks = data["chunks"]
-    matrix = np.array([c["embedding"] for c in chunks], dtype=np.float64)
+    index_model = data.get("embedding_model")
+    if index_model and index_model != _EMBED_MODEL:
+        logger.warning(
+            "Index was built with embedding model %s but %s is configured; "
+            "similarity scores may be meaningless. Re-run ingest.",
+            index_model,
+            _EMBED_MODEL,
+        )
+
+    try:
+        matrix = np.array([c["embedding"] for c in chunks], dtype=np.float64)
+    except (KeyError, TypeError, ValueError) as e:
+        raise PolicyIndexError(
+            f"Compliance index contains malformed embeddings ({e}). Re-run ingest."
+        ) from e
+    if matrix.ndim != 2:
+        raise PolicyIndexError(
+            "Compliance index embeddings have inconsistent dimensions. Re-run ingest."
+        )
     norms = np.linalg.norm(matrix, axis=1, keepdims=True) + 1e-9
     matrix = matrix / norms
 
     q_emb = _embed_batch([query])[0]
     q = np.array(q_emb, dtype=np.float64)
+    if q.shape[0] != matrix.shape[1]:
+        raise PolicyIndexError(
+            f"Query embedding dimension {q.shape[0]} does not match indexed "
+            f"dimension {matrix.shape[1]}. Re-run ingest with {_EMBED_MODEL!r}."
+        )
     q = q / (np.linalg.norm(q) + 1e-9)
     sims = matrix @ q
     idx = np.argsort(-sims)[:top_k]

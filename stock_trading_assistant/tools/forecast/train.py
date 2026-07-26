@@ -1,17 +1,23 @@
 # train_predictor.py
 
-import pandas as pd
-import numpy as np
-import joblib
+import logging
 import os
+from pathlib import Path
+
+import joblib
 import lightgbm as lgb
-from tqdm import tqdm
+import pandas as pd
 import yfinance as yf
 from datetime import datetime, timedelta
-# os.chdir('/home/neo/Downloads/CODE_Other_Models/Financial_ADK/financial_rag_project')
+
+logger = logging.getLogger(__name__)
+
 # --- Configuration ---
-PRICES_DIR = "./data"
-MODEL_DIR = "./models" # Matching your project structure
+# Paths are anchored to this package so that models are written where
+# ``predict.py`` looks for them, regardless of the current working directory.
+_PACKAGE_DIR = Path(__file__).resolve().parent
+PRICES_DIR = _PACKAGE_DIR / "data"
+MODEL_DIR = _PACKAGE_DIR / "models"
 os.makedirs(MODEL_DIR, exist_ok=True)
 os.makedirs(PRICES_DIR, exist_ok=True)
 
@@ -53,56 +59,74 @@ def create_features(df, prediction_horizon: int = PREDICTION_HORIZON):
 
     return featured_df
 
+class NoMarketDataError(RuntimeError):
+    """Raised when Yahoo Finance returns no usable history for a ticker."""
+
+
+class MarketDataDownloadError(RuntimeError):
+    """Raised when the Yahoo Finance download itself fails."""
+
+
+def download_history(ticker: str, lookback_days: int) -> pd.DataFrame:
+    """Download and normalize daily history, raising on failure or empty data."""
+    end_date = datetime.now()
+    start_date = end_date - timedelta(days=lookback_days)
+
+    try:
+        df = yf.download(ticker, start=start_date, end=end_date, progress=False)
+    except Exception as e:
+        raise MarketDataDownloadError(
+            f"Failed to download data for {ticker!r} from Yahoo Finance: {e}"
+        ) from e
+
+    if df is None or df.empty:
+        raise NoMarketDataError(
+            f"No data available on Yahoo Finance for ticker {ticker!r}."
+        )
+
+    if not isinstance(df.index, pd.DatetimeIndex):
+        df['Date'] = pd.to_datetime(df['Date'])
+        df.set_index('Date', inplace=True)
+
+    df.sort_index(inplace=True)
+    return df
+
+
 def train_single_ticker(ticker: str, lookback_days: int = 365, horizon: int = PREDICTION_HORIZON) -> bool:
     """
     Train a model for a single ticker.
-    
+
     Args:
         ticker: The stock ticker symbol (e.g., 'AAPL')
         lookback_days: Number of days of historical data to fetch
         horizon: Number of days into the future to predict
-        
+
     Returns:
-        bool: True if training was successful, False otherwise
+        bool: True once the model and feature list have been written to disk.
+
+    Raises:
+        MarketDataDownloadError: The Yahoo Finance download failed.
+        NoMarketDataError: Yahoo Finance returned no data, or not enough data to
+            build features for the requested horizon.
     """
-    print(f"Training model for {ticker}...")
-    
-    # Calculate date range
-    end_date = datetime.now()
-    start_date = end_date - timedelta(days=lookback_days)
-    
-    try:
-        # Download historical data from Yahoo Finance
-        df = yf.download(ticker, start=start_date, end=end_date, progress=False)
-        
-        if df.empty:
-            print(f"Skipping {ticker}: No data available from Yahoo Finance.")
-            return False
-        
-        # Ensure proper datetime index
-        if not isinstance(df.index, pd.DatetimeIndex):
-            df['Date'] = pd.to_datetime(df['Date'])
-            df.set_index('Date', inplace=True)
-        
-        df.sort_index(inplace=True)
-        
-    except Exception as e:
-        print(f"Error downloading data for {ticker}: {e}")
-        return False
+    logger.info("Training model for %s...", ticker)
+
+    df = download_history(ticker, lookback_days)
 
     # Create features
     data = create_features(df, prediction_horizon=horizon)
 
     if data.empty:
-        print(f"Skipping {ticker}: Not enough data to create features.")
-        return False
+        raise NoMarketDataError(
+            f"Not enough history for {ticker!r} to build features for horizon {horizon}."
+        )
 
     # Define features (X) and target (y)
     X = data.drop(columns=['target', 'Open', 'High', 'Low', 'Close', 'Volume'])
     y = data['target']
 
     # Train the model
-    print(f"Training model for {ticker} with {len(X.columns)} features...")
+    logger.info("Training model for %s with %d features...", ticker, len(X.columns))
 
     model = lgb.LGBMRegressor(
         random_state=42,
@@ -113,65 +137,46 @@ def train_single_ticker(ticker: str, lookback_days: int = 365, horizon: int = PR
     model.fit(X, y)
 
     # Save the trained model and the list of features it expects
-    joblib.dump(model, os.path.join(MODEL_DIR, f"{ticker}_price_regressor_h{horizon}.joblib"))
-    joblib.dump(X.columns.tolist(), os.path.join(MODEL_DIR, f"{ticker}_features_h{horizon}.joblib"))
+    joblib.dump(model, MODEL_DIR / f"{ticker}_price_regressor_h{horizon}.joblib")
+    joblib.dump(X.columns.tolist(), MODEL_DIR / f"{ticker}_features_h{horizon}.joblib")
 
-    print(f"✓ Model for {ticker} saved.")
+    logger.info("Model for %s saved to %s", ticker, MODEL_DIR)
     return True
-    # Download data from Yahoo Finance for each ticker
-    for ticker in tqdm(TICKERS, desc="Training Models for each stock"):
-        print(f"\nDownloading data for {ticker}...")
-        
-        # Calculate date range
-        end_date = datetime.now()
-        start_date = end_date - timedelta(days=LOOKBACK_DAYS)
-        
+
+
+def train_all_tickers(
+    tickers: list[str] | None = None,
+    lookback_days: int = LOOKBACK_DAYS,
+    horizon: int = PREDICTION_HORIZON,
+) -> dict[str, str]:
+    """Train a model per ticker, continuing past individual failures.
+
+    Returns:
+        Mapping of ticker to ``"ok"`` or the reason training failed, so callers
+        can act on partial failures instead of losing them.
+    """
+    results: dict[str, str] = {}
+    for ticker in tickers or TICKERS:
         try:
-            # Download historical data from Yahoo Finance
-            df = yf.download(ticker, start=start_date, end=end_date, progress=False)
-            
-            if df.empty:
-                print(f"Skipping {ticker}: No data available from Yahoo Finance.")
-                continue
-            
-            # Ensure index is datetime
-            if not isinstance(df.index, pd.DatetimeIndex):
-                df['Date'] = pd.to_datetime(df['Date'])
-                df.set_index('Date', inplace=True)
-            
-            df.sort_index(inplace=True)
-            
+            train_single_ticker(ticker, lookback_days=lookback_days, horizon=horizon)
+            results[ticker] = "ok"
+        except (MarketDataDownloadError, NoMarketDataError) as e:
+            logger.error("Skipping %s: %s", ticker, e)
+            results[ticker] = str(e)
         except Exception as e:
-            print(f"Error downloading data for {ticker}: {e}")
-            continue
+            logger.exception("Training failed for %s", ticker)
+            results[ticker] = f"Unexpected training failure: {e}"
 
-        # Create features
-        data = create_features(df)
+    failed = {t: r for t, r in results.items() if r != "ok"}
+    if failed:
+        logger.error("Training finished with %d failure(s): %s", len(failed), failed)
+    else:
+        logger.info("Training complete! All models saved.")
+    return results
 
-        if data.empty:
-            print(f"Skipping {ticker}: Not enough data to create features.")
-            continue
 
-        # Define features (X) and target (y)
-        X = data.drop(columns=['target', 'Open', 'High', 'Low', 'Close', 'Volume'])
-        y = data['target']
-
-        # Train the model
-        # We train on the entire history to make the best possible prediction for tomorrow
-        print(f"\nTraining model for {ticker} with {len(X.columns)} features...")
-
-        model = lgb.LGBMRegressor(
-            random_state=42,
-            n_estimators=200,      # More estimators for better performance
-            learning_rate=0.05,
-            num_leaves=31
-        )
-        model.fit(X, y)
-
-        # Save the trained model and the list of features it expects
-        joblib.dump(model, os.path.join(MODEL_DIR, f"{ticker}_price_regressor.joblib"))
-        joblib.dump(X.columns.tolist(), os.path.join(MODEL_DIR, f"{ticker}_features.joblib"))
-
-        print(f"✓ Model for {ticker} saved.")
-
-    print("\nTraining complete! All models saved.")
+if __name__ == '__main__':
+    logging.basicConfig(format="[%(levelname)s] %(message)s", level=logging.INFO)
+    outcome = train_all_tickers()
+    if any(status != "ok" for status in outcome.values()):
+        raise SystemExit(1)

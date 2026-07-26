@@ -96,17 +96,19 @@ def main(argv: list[str]) -> None:
     print(f"LOCATION: {location}")
     print(f"BUCKET: {bucket}")
 
-    if not project_id:
-        print("Missing required environment variable: GOOGLE_CLOUD_PROJECT")
-        return
-    elif not location:
-        print("Missing required environment variable: GOOGLE_CLOUD_LOCATION")
-        return
-    elif not bucket:
-        print(
-            "Missing required environment variable: GOOGLE_CLOUD_STORAGE_BUCKET"
+    missing = [
+        name
+        for name, value in (
+            ("GOOGLE_CLOUD_PROJECT", project_id),
+            ("GOOGLE_CLOUD_LOCATION", location),
+            ("GOOGLE_CLOUD_STORAGE_BUCKET", bucket),
         )
-        return
+        if not value
+    ]
+    if missing:
+        raise SystemExit(
+            f"Missing required environment variable(s): {', '.join(missing)}"
+        )
 
     vertexai.init(
         project=project_id,
@@ -120,11 +122,12 @@ def main(argv: list[str]) -> None:
         create()
     elif FLAGS.delete:
         if not FLAGS.resource_id:
-            print("resource_id is required for delete")
-            return
+            raise SystemExit("resource_id is required for delete")
         delete(FLAGS.resource_id)
     else:
-        print("Unknown command")
+        raise SystemExit(
+            "Unknown command; pass one of --list, --create or --delete."
+        )
 
 
 if __name__ == "__main__":

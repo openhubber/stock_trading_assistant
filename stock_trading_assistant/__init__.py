@@ -14,13 +14,28 @@
 
 """Stock trading assistant: provide reasonable investment strategies"""
 
+import logging
 import os
 
 import google.auth
+from google.auth.exceptions import DefaultCredentialsError
 
 from . import agent
 
-_, project_id = google.auth.default()
-os.environ.setdefault("GOOGLE_CLOUD_PROJECT", project_id)
+logger = logging.getLogger(__name__)
+
+try:
+    _, project_id = google.auth.default()
+except DefaultCredentialsError:
+    # Importing the package must not hard-fail for local, non-Vertex use; any
+    # model or embedding call will still fail loudly with its own error.
+    logger.warning(
+        "No Google Cloud credentials found: set GOOGLE_CLOUD_PROJECT and run "
+        "`gcloud auth application-default login`. Model and embedding calls will fail."
+    )
+else:
+    if project_id:
+        os.environ.setdefault("GOOGLE_CLOUD_PROJECT", project_id)
+
 os.environ["GOOGLE_CLOUD_LOCATION"] = "global"
 os.environ.setdefault("GOOGLE_GENAI_USE_VERTEXAI", "True")
